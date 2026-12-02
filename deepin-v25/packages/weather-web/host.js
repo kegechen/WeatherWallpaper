@@ -18,6 +18,11 @@
 //   panel       显示天气卡片（默认 true）
 //   lockPanel   锁屏上也显示天气卡片（默认 true）；false = 锁屏上不显示天气卡片，回到桌面再淡入
 //   quote       每日一句（Windows 版的示例卡片 cards/quote.js）：off 不显示（默认）/ lock 只在锁屏上 / both 桌面和锁屏
+//   quoteBg     每日一句是否显示卡片背景和边框（默认 true）；false = 纯文字（默认字号 20px 同锁屏日期，长度够时与出处排成一行，宽度可调）
+//   quoteWidth  不显示卡片背景时每日一句的宽度（CSS 像素，默认 1008 = 卡片宽度的 3 倍，按屏幕宽度封顶）
+//   quoteFontSize  每日一句字号（CSS 像素，12–48；0 或不填 = 默认：无背景 20、有背景 16）
+//   quoteColor  每日一句文字颜色（#rrggbb，默认 #ffffff）
+//   quoteRefresh  换一句触发序号（每次变化通知页面立即换一句）
 //   quotePos, quoteX, quoteY  每日一句的位置，写法同 cardPos / cardX / cardY（默认 bc 底部居中、0、32）。
 //               和天气卡片叠在一起时挪到它后面（间隔 12）。自己的句子放 /etc/wwp/每日一句.txt（一行一句，出处写在“ — ”后面）
 //   show        卡片上显示哪些内容（城市和当前天气总是显示），同 Windows 版 CardSpec.Show 的键，逗号分隔的字符串或数组：
@@ -182,11 +187,15 @@
     try {
       const t = await readLocal(USER_CFG);
       if (t === cfgText) return;
-      const old = { loc: locSig(), minimal: minimal(), period: period() };
+      const old = { loc: locSig(), minimal: minimal(), period: period(), qref: cfg.quoteRefresh };
       if (!setUserCfg(t, false)) return;   // 坏文件：cfgText 不更新，下次再读
       cfgText = t;
       if (!ready) return;   // 页面还没好：onReady 会按新配置发
       sendLayout(); updateBackdrop(); applyLockZoom(); sendPreview();
+      if (cfg.quoteRefresh != null && cfg.quoteRefresh !== old.qref && quoteMode() !== 'off') {
+        log('每日一句：换一句');
+        send({ t: 'crefresh', id: QUOTE });
+      }
       if (old.minimal && !minimal() && fx.kind && fx.kind !== 'rainbow') { log('关了极简模式，停掉 ' + fx.kind); fx.kind = null; }
       if (old.loc !== locSig()) {
         log('位置配置变了，重新取天气');
@@ -568,24 +577,29 @@
   const QUOTE = 'quote', QUOTE_H_KEY = 'wwp.quoteH', GAP = 12;   // GAP 同 Windows 版 CardLayout.Gap
   const CARD_FILES = '/etc/wwp/';   // api.readText('每日一句.txt') 读这里（Windows 版是 cards 文件夹）：factory 以 dde 用户运行，读不到家目录
   const quoteMode = () => !SNAPSHOT && (cfg.quote === 'lock' || cfg.quote === 'both') ? cfg.quote : 'off';
+  const quoteBg = () => cfg.quoteBg !== false;
   // 卡片高度跟着句子长短变（autoHeight）：页面量好报上来，记下来下次启动先用它，不用等量完再跳一下
-  let quoteH = num(store.get(QUOTE_H_KEY), 96, 64, 720) | 0;
+  let quoteH = num(store.get(QUOTE_H_KEY), 96, 32, 720) | 0;
 
   /** 每日一句的位置：同天气卡片（pos 贴哪条边、ox / oy 离边多远）；和天气卡片（avoid）叠在一起时顺着贴的那条边挪到它后面，
    *  那边放不下就放到它另一边，两边都放不下就叠着。设置窗口 Main.qml 的 quoteRect 是同一套算法（预览图用） */
   function quoteCard(W, H, ground, avoid) {
     const pos = /^[tb][lcr]$/.test(cfg.quotePos) ? cfg.quotePos : 'bc';
     const ox = num(cfg.quoteX, pos[1] === 'c' ? 0 : 32, pos[1] === 'c' ? -1e4 : 0, 1e4), oy = num(cfg.quoteY, 32, 0, 1e4);
+    const plain = !quoteBg();
+    const w = plain ? Math.min(num(cfg.quoteWidth, CARD_W * 3, CARD_W, 2400) | 0, Math.max(CARD_W, W - 32)) : CARD_W;
     const h = quoteH, bottom = H * (1 - ground), fit = v => Math.max(0, Math.min(v, H - h));
-    const x = Math.max(0, Math.min(pos[1] === 'l' ? ox : pos[1] === 'r' ? W - CARD_W - ox : (W - CARD_W) / 2 + ox, W - CARD_W));
+    const x = Math.max(0, Math.min(pos[1] === 'l' ? ox : pos[1] === 'r' ? W - w - ox : (W - w) / 2 + ox, W - w));
     let y = fit(pos[0] === 'b' ? bottom - oy - h : oy);
-    if (avoid && x < avoid.x + CARD_W && avoid.x < x + CARD_W && y < avoid.y + avoid.h && avoid.y < y + h) {
+    if (avoid && x < avoid.x + CARD_W && avoid.x < x + w && y < avoid.y + avoid.h && avoid.y < y + h) {
       const below = avoid.y + avoid.h + GAP, above = avoid.y - GAP - h;
       const canBelow = below + h <= bottom, canAbove = above >= 0;
       y = fit(pos[0] === 't' ? (canBelow || !canAbove ? below : above) : (canAbove || !canBelow ? above : below));
     }
+    const fontSize = cfg.quoteFontSize ? (num(cfg.quoteFontSize, 0, 12, 48) | 0) : 0;
+    const color = typeof cfg.quoteColor === 'string' && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(cfg.quoteColor.trim()) ? cfg.quoteColor.trim() : '';
     // v：脚本的版本，变了页面会重新加载脚本。脚本随壁纸包装好就不变（升级包时 factory 会重新载入页面）
-    return { id: QUOTE, script: 'quote', v: 1, h, x: Math.round(x), y: Math.round(y) };
+    return { id: QUOTE, script: 'quote', v: 1, w, h, x: Math.round(x), y: Math.round(y), plain, align: pos[1], fontSize, color };
   }
 
   const reply = m => send(m);
@@ -598,7 +612,7 @@
       case 'cfit': {   // h = 0：脚本改成了固定高度（这里的脚本不会），不理
         const h = Math.round(Number(m.h) || 0);
         if (m.id !== QUOTE || h <= 0) break;
-        const v = Math.max(64, Math.min(720, h));
+        const v = Math.max(32, Math.min(720, h));
         if (v === quoteH) break;
         quoteH = v;
         store.set(QUOTE_H_KEY, v);
@@ -609,6 +623,9 @@
         if (m.gone || m.id !== QUOTE) break;
         if ((m.err || '') !== (quoteErr || '') && (m.err || quoteErr)) log(m.err ? '每日一句出错：' + m.err : '每日一句好了');
         quoteErr = m.err || '';
+        break;
+      case 'crefreshed':
+        if (m.id === QUOTE && m.err) log('每日一句换句失败：' + m.err);
         break;
     }
   }

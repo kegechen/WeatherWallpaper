@@ -71,8 +71,13 @@ D.ApplicationWindow {
     readonly property var quoteModes: [
         { v: "off", t: "不显示" }, { v: "lock", t: "只在锁屏上" }, { v: "both", t: "桌面和锁屏" }
     ]
-    readonly property var posTargets: [{ v: "card", t: "天气卡片" }, { v: "quote", t: "每日一句" }]
-    readonly property int quoteH: 96   // 预览图里每日一句的高度：实际随句子长短变（两三行大约 82–108）
+    readonly property var pageTabs: [
+        { v: "card", t: "天气卡片" }, { v: "quote", t: "每日一句" }, { v: "scene", t: "高级设置" }
+    ]
+    readonly property var quoteColors: ["#ffffff", "#e6eef8", "#ffe8a3", "#b8ecff", "#c8d0dc", "#222831"]
+    readonly property int defQuoteW: cardW * 3
+    readonly property int quoteW: quoteBg ? cardW : Math.min(quoteWidth, Math.max(cardW, screenW - 32))
+    readonly property int quoteH: quoteBg ? 96 : Math.max(36, Math.round(effectiveQuoteFontSize * 1.5 + 14))   // 预览图里每日一句的高度：随字号和背景估算
     readonly property int defFps: 24
     readonly property int defCloudFps: 6
     readonly property int maxCloudFps: 24
@@ -118,10 +123,15 @@ D.ApplicationWindow {
     property int cardX: 32
     property int cardY: 32
     property string quoteMode: "off"   // 每日一句（配置里是 quote）：off 不显示 / lock 只在锁屏上 / both 桌面和锁屏
+    property bool quoteBg: true        // 显示卡片背景和边框；false = 纯文字（宽度可调）
+    property int quoteWidth: defQuoteW
+    property int quoteFontSize: 0      // 0 = 默认（无卡片背景 20px / 有卡片背景 16px）；12–48 = 手动字号
+    property string quoteColor: "#ffffff"
+    property int quoteRefresh: 0       // 换一句触发序号（递增保存后通知壁纸立刻换一句）
     property string quotePos: "bc"
     property int quoteX: 0
     property int quoteY: 32
-    property string posTarget: "card"  // 位置一栏调哪张卡片：card 天气卡片 / quote 每日一句（只是界面上的，不进配置）
+    property string activeTab: "card"  // 顶部页签：card 天气卡片 / quote 每日一句 / scene 天气画面（只是界面上的，不进配置）
     property var show: []
     property int refreshMin: 15
     property int fps: defFps
@@ -139,18 +149,22 @@ D.ApplicationWindow {
     property var cityResults: []       // 城市搜索结果 { name, detail, lat, lon }（不用 ListModel：deepin 默认没装 QtQml.Models）
     property var wallState: ({ ok: false })
     property var systemWalls: []
+    property var solidWalls: []
+    property string wallTab: "image"
     property bool closeAfterSave: false
     property bool forceClose: false
 
     readonly property bool dirty: savedSig !== "" && JSON.stringify(buildCfg()) !== savedSig
     readonly property string problem: checkProblem()
     readonly property var modeInfo: modes.find(m => m.v === mode) || modes[0]
-    // 位置一栏正在调的卡片：每日一句关着时只能是天气卡片，天气卡片关着时只能是每日一句
-    readonly property string tgt: quoteMode === "off" ? "card" : !panel ? "quote" : posTarget
+    // 当前页签正在调的卡片：在“每日一句”页签调每日一句，在“天气卡片”页签调天气卡片
+    readonly property string tgt: activeTab === "quote" ? "quote" : "card"
     readonly property string curPos: tgt === "quote" ? quotePos : cardPos
     readonly property int curX: tgt === "quote" ? quoteX : cardX
     readonly property int curY: tgt === "quote" ? quoteY : cardY
     readonly property bool curShown: tgt === "quote" ? quoteMode !== "off" : panel
+    readonly property int effectiveQuoteFontSize: quoteFontSize > 0 ? quoteFontSize : (quoteBg ? 16 : 20)
+    readonly property color quotePreviewColor: /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(quoteColor.trim()) ? quoteColor.trim() : "#ffffff"
     // 现在的卡片内容是大 / 中 / 小哪一档，"" = 都不是（自定义）
     readonly property string cardSize: sizes.map(z => z.v).find(z => sizeKeys.every(k => (show.indexOf(k) >= 0) === (sizeSets[z].indexOf(k) >= 0))) || ""
     // 表单左边一列标签的宽度：两个字（城市、日期……）和四个字（刷新间隔……）各一种
@@ -210,10 +224,14 @@ D.ApplicationWindow {
         cardX = Math.round(num(c.cardX, 32, -4000, 4000))
         cardY = Math.round(num(c.cardY, 32, 0, 4000))
         quoteMode = c.quote === "lock" || c.quote === "both" ? c.quote : "off"
+        quoteBg = c.quoteBg !== false
+        quoteWidth = Math.round(num(c.quoteWidth, defQuoteW, cardW, 2400))
+        quoteFontSize = c.quoteFontSize ? Math.round(num(c.quoteFontSize, 0, 12, 48)) : 0
+        quoteColor = typeof c.quoteColor === "string" && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(c.quoteColor.trim()) ? c.quoteColor.trim().toLowerCase() : "#ffffff"
+        quoteRefresh = Math.round(num(c.quoteRefresh, 0, 0, 1e9))
         quotePos = /^[tb][lcr]$/.test(c.quotePos) ? c.quotePos : "bc"
         quoteX = Math.round(num(c.quoteX, quotePos[1] === "c" ? 0 : 32, -4000, 4000))
         quoteY = Math.round(num(c.quoteY, 32, 0, 4000))
-        posTarget = "card"
         var want = keyList(Array.isArray(c.show) || typeof c.show === "string" ? c.show : defaultShow)
         var hide = keyList(c.hide)
         show = showKeys.filter(k => want.indexOf(k) >= 0 && hide.indexOf(k) < 0)
@@ -262,6 +280,19 @@ D.ApplicationWindow {
         c.cardX = cardX
         c.cardY = cardY
         c.quote = quoteMode
+        c.quoteBg = quoteBg
+        c.quoteWidth = quoteWidth
+        if (quoteFontSize >= 12 && quoteFontSize <= 48)
+            c.quoteFontSize = quoteFontSize
+        else
+            delete c.quoteFontSize
+        var qc = quoteColor.trim().toLowerCase()
+        if (qc !== "" && qc !== "#ffffff" && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(qc))
+            c.quoteColor = qc
+        else
+            delete c.quoteColor
+        if (quoteRefresh > 0)
+            c.quoteRefresh = quoteRefresh
         c.quotePos = quotePos
         c.quoteX = quoteX
         c.quoteY = quoteY
@@ -291,7 +322,20 @@ D.ApplicationWindow {
         }
         if (mode === "overlay" && backdrop === "")
             return "壁纸叠加要先选一张底层壁纸"
+        if (quoteMode !== "off" && quoteColor.trim() !== "" && !/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(quoteColor.trim()))
+            return "每日一句字体颜色请填 #rrggbb 格式（例如 #ffffff）"
         return ""
+    }
+
+    function nextQuote() {
+        if (quoteMode === "off" || backend.busy)
+            return
+        if (problem !== "") {
+            setStatus(problem, true)
+            return
+        }
+        quoteRefresh = quoteRefresh + 1
+        save()
     }
 
     function save() {
@@ -360,17 +404,18 @@ D.ApplicationWindow {
     }
     // 位置一栏正在调的卡片换到 pos 时的水平距离：居中时是离中线的偏移，靠边时是离边的距离，两种之间切换要重置
     function xFor(pos) { return (curPos[1] === "c") === (pos[1] === "c") ? curX : pos[1] === "c" ? 0 : 32 }
-    // 卡片在屏幕上的位置（同 host.js）：pos 贴哪条边，ox / oy 离边多远，h 卡片高度
-    function rectAt(W, H, pos, ox, oy, h) {
+    // 卡片在屏幕上的位置（同 host.js）：pos 贴哪条边，ox / oy 离边多远，h 卡片高度，w 卡片宽度（默认 cardW）
+    function rectAt(W, H, pos, ox, oy, h, w) {
+        var cw = w > 0 ? w : cardW
         var g = num(orig.ground, 0.0444, 0, 0.3)
-        var x = pos[1] === "l" ? ox : pos[1] === "r" ? W - cardW - ox : (W - cardW) / 2 + ox
+        var x = pos[1] === "l" ? ox : pos[1] === "r" ? W - cw - ox : (W - cw) / 2 + ox
         var y = pos[0] === "b" ? H * (1 - g) - oy - h : oy
-        return Qt.rect(Math.max(0, Math.min(x, W - cardW)), Math.max(0, Math.min(y, H - h)), cardW, h)
+        return Qt.rect(Math.max(0, Math.min(x, W - cw)), Math.max(0, Math.min(y, H - h)), cw, h)
     }
     // 每日一句的位置，算法同 host.js 的 quoteCard：和天气卡片叠在一起时顺着贴的那条边挪到它后面（间隔 12），那边放不下就放到另一边。
     // 只在锁屏上、锁屏上又不显示天气卡片时两张不会同时出现，不用让
     function quoteRect(W, H, pos, ox) {
-        var r = rectAt(W, H, pos, ox, quoteY, quoteH)
+        var r = rectAt(W, H, pos, ox, quoteY, quoteH, quoteW)
         if (!panel || (quoteMode === "lock" && !lockPanel))
             return r
         var a = rectAt(W, H, cardPos, cardX, cardY, cardHeight())
@@ -402,14 +447,6 @@ D.ApplicationWindow {
         if (v === quoteMode)
             return
         quoteMode = v
-        posTarget = v === "off" ? "card" : "quote"   // 打开每日一句时位置一栏直接换成调它
-    }
-    function posName(p) { return (positions.find(o => o.p === p) || positions[4]).t }
-    // 每日一句一栏的“调整位置”：位置一栏换成调每日一句，再把它滚到看得见的地方（窄窗口上下排时它在下面）
-    function editQuotePos() {
-        posTarget = "quote"
-        var f = sv.contentItem, y = posSec.mapToItem(f.contentItem, 0, 0).y - 12
-        f.contentY = Math.max(0, Math.min(y, f.contentHeight - f.height))
     }
 
     // 自动定位时看看 IP 定位到哪里（壁纸用的也是 ip-api.com）
@@ -581,6 +618,7 @@ D.ApplicationWindow {
 
     Component.onCompleted: {
         systemWalls = backend.systemWallpapers()
+        solidWalls = backend.solidWallpapers()
         loadCfg()
         refreshWallState()
         Qt.callLater(() => win.ready = true)
@@ -624,8 +662,24 @@ D.ApplicationWindow {
             width: parent.width
             height: parent.height
             spacing: 12
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+                visible: win.solidWalls.length > 0
+                Segmented {
+                    options: [
+                        { v: "image", t: "图片壁纸 (" + win.systemWalls.length + ")" },
+                        { v: "solid", t: "纯色壁纸 (" + win.solidWalls.length + ")" },
+                    ]
+                    current: win.wallTab
+                    onPicked: v => win.wallTab = v
+                }
+                Item { Layout.fillWidth: true }
+            }
             Hint {
-                text: "系统自带 " + win.systemWalls.length + " 张，点一下就选中。从文件选的图片会复制一份到系统目录（/var/lib/wwp），原图挪走、删掉都不影响"
+                text: "系统自带 " + win.systemWalls.length + " 张图片壁纸"
+                      + (win.solidWalls.length > 0 ? "、" + win.solidWalls.length + " 张纯色壁纸" : "")
+                      + "，点一下就选中。从文件选的图片会复制一份到系统目录（/var/lib/wwp），原图挪走、删掉都不影响"
             }
             GridView {
                 id: wallGrid
@@ -635,7 +689,7 @@ D.ApplicationWindow {
                 cellWidth: Math.floor(width / cols)
                 cellHeight: Math.round(cellWidth * 0.64)
                 clip: true
-                model: win.systemWalls
+                model: win.wallTab === "solid" ? win.solidWalls : win.systemWalls
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar {}
                 delegate: Item {
@@ -959,7 +1013,8 @@ D.ApplicationWindow {
     component Rounded: Item {
         id: rd
         property real radius: 8
-        layer.enabled: true
+        clip: true
+        layer.enabled: Qt.platform.pluginName !== "offscreen"
         layer.effect: OpacityMask {
             maskSource: maskRect
         }
@@ -990,39 +1045,352 @@ D.ApplicationWindow {
         }
     }
 
+    // 屏幕预览图：在“天气卡片”、“每日一句”、“天气画面”三个页签共用。
+    // interactive = true 时可点击六宫格挪位置、悬停画虚影、点击另一张淡色卡片切换页签
+    component ScreenPreview: Rounded {
+        id: sp
+        property bool interactive: true
+        property real thumbW: 388
+        radius: 8
+        readonly property real k: width / win.screenW
+        readonly property rect card: win.rectAt(win.screenW, win.screenH, win.cardPos, win.cardX, win.cardY, win.cardHeight())
+        readonly property rect quote: win.quoteRect(win.screenW, win.screenH, win.quotePos, win.quoteX)
+        property string hoverPos: ""
+        property bool overOther: false
+        readonly property rect ghost: interactive && hoverPos !== "" ? win.targetRect(win.screenW, win.screenH, hoverPos) : Qt.rect(0, 0, 0, 0)
+        Layout.alignment: Qt.AlignHCenter
+        Layout.preferredWidth: thumbW
+        Layout.preferredHeight: Math.round(thumbW * win.screenH / win.screenW)
+
+        SkyGradient {}
+        Image {
+            anchors.fill: parent
+            visible: win.mode !== "weather"
+            source: win.backdropUrl
+            sourceSize.width: 880
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+        }
+        SkyGradient {
+            visible: win.mode === "overlay"
+            opacity: win.skyOpacity
+        }
+        Rectangle {
+            visible: win.mode !== "minimal"
+            x: parent.width * 0.1
+            y: parent.height * 0.1
+            width: parent.width * 0.085
+            height: width
+            radius: width / 2
+            color: "#ffe68a"
+            opacity: 0.9
+        }
+        Cloud {
+            visible: win.mode !== "minimal"
+            x: parent.width * 0.24
+            y: parent.height * 0.17
+            opacity: win.mode === "overlay" ? win.cloudAlpha : 0.85
+        }
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: Math.max(4, Math.round(parent.height * win.num(win.orig.ground, 0.0444, 0, 0.3)))
+            color: "#55000000"
+        }
+        Rectangle {   // 悬停虚影
+            visible: sp.interactive && win.curShown && sp.hoverPos !== "" && !sp.overOther && sp.hoverPos !== win.curPos
+            x: sp.ghost.x * sp.k
+            y: sp.ghost.y * sp.k
+            width: sp.ghost.width * sp.k
+            height: sp.ghost.height * sp.k
+            radius: (win.tgt === "quote" && !win.quoteBg) ? 4 : 14 * sp.k
+            color: "#33ffffff"
+            border.color: "#b3ffffff"
+        }
+        Rectangle {   // 天气卡片
+            visible: win.panel || !sp.interactive
+            x: sp.card.x * sp.k
+            y: sp.card.y * sp.k
+            width: sp.card.width * sp.k
+            height: sp.card.height * sp.k
+            radius: 14 * sp.k
+            color: "#66ffffff"
+            border.color: "#e6ffffff"
+            opacity: !win.panel ? 0.25 : (!sp.interactive || win.tgt === "card") ? 1 : 0.45
+            Behavior on x { enabled: win.ready; NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+            Behavior on y { enabled: win.ready; NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+            Behavior on height { enabled: win.ready; NumberAnimation { duration: 150 } }
+        }
+        Rectangle {   // 每日一句：按当前背景、宽度、文字颜色实时预览
+            visible: win.quoteMode !== "off"
+            x: sp.quote.x * sp.k
+            y: sp.quote.y * sp.k
+            width: sp.quote.width * sp.k
+            height: sp.quote.height * sp.k
+            radius: win.quoteBg ? 14 * sp.k : 4
+            color: win.quoteBg ? "#66ffffff" : "transparent"
+            border.color: win.quoteBg ? "#e6ffffff" : ((!sp.interactive || win.tgt === "quote") ? "#99ffffff" : "#44ffffff")
+            opacity: (!sp.interactive || win.tgt === "quote") ? 1 : 0.45
+            Behavior on x { enabled: win.ready; NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+            Behavior on y { enabled: win.ready; NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+            Behavior on width { enabled: win.ready; NumberAnimation { duration: 150 } }
+            Behavior on height { enabled: win.ready; NumberAnimation { duration: 150 } }
+            Column {
+                anchors.centerIn: parent
+                spacing: Math.max(2, parent.height * 0.14)
+                Repeater {
+                    model: win.quoteBg ? [0.78, 0.5] : [0.72]
+                    delegate: Rectangle {
+                        required property real modelData
+                        width: sp.quote.width * sp.k * modelData
+                        height: Math.max(1.5, sp.quote.height * sp.k * (win.quoteBg ? 0.1 : 0.24))
+                        radius: height / 2
+                        color: win.quotePreviewColor
+                        opacity: win.quoteBg ? 0.85 : 0.95
+                    }
+                }
+            }
+        }
+        Repeater {   // 六个点击区：三列两行
+            model: sp.interactive ? win.positions : []
+            delegate: MouseArea {
+                required property var modelData
+                x: "lcr".indexOf(modelData.p[1]) * sp.width / 3
+                y: modelData.p[0] === "t" ? 0 : sp.height / 2
+                width: sp.width / 3
+                height: sp.height / 2
+                enabled: win.curShown
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onContainsMouseChanged: {
+                    if (containsMouse)
+                        sp.hoverPos = modelData.p
+                    else if (sp.hoverPos === modelData.p)
+                        sp.hoverPos = ""
+                }
+                onClicked: win.setPos(modelData.p)
+            }
+        }
+        MouseArea {   // 点另一张淡色卡片：直接跳到它的设置页签
+            readonly property rect r: win.tgt === "quote" ? sp.card : sp.quote
+            visible: sp.interactive && win.quoteMode !== "off" && win.panel
+            x: r.x * sp.k
+            y: r.y * sp.k
+            width: r.width * sp.k
+            height: r.height * sp.k
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onContainsMouseChanged: sp.overOther = containsMouse
+            onVisibleChanged: if (!visible) sp.overOther = false
+            onClicked: win.activeTab = win.tgt === "quote" ? "card" : "quote"
+        }
+    }
+
+    // 位置设置面板（天气卡片和每日一句页签共用）
+    component PosPanel: Section {
+        id: pp
+        property real thumbW: 388
+        title: "位置"
+        ScreenPreview {
+            interactive: true
+            thumbW: pp.thumbW
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            enabled: win.curShown
+            opacity: win.curShown ? 1 : 0.45
+            spacing: 12
+            GridLayout {
+                Layout.fillWidth: true
+                columns: 3
+                columnSpacing: 6
+                rowSpacing: 6
+                Repeater {
+                    model: win.positions
+                    delegate: PosButton {
+                        required property var modelData
+                        pos: modelData.p
+                        label: modelData.t
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 100
+                    spacing: 4
+                    Label {
+                        text: (win.curPos[1] === "l" ? "离左边" : win.curPos[1] === "r" ? "离右边" : "离中线（正数往右）") + " · 像素"
+                        opacity: 0.7
+                        font: D.DTK.fontManager.t9
+                    }
+                    SpinBox {
+                        Layout.fillWidth: true
+                        from: win.curPos[1] === "c" ? -2000 : 0; to: 2000; stepSize: 4
+                        editable: true
+                        value: win.curX
+                        onValueModified: win.setOffX(value)
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 100
+                    spacing: 4
+                    Label {
+                        text: (win.curPos[0] === "b" ? "离下边（任务栏上方）" : "离上边") + " · 像素"
+                        opacity: 0.7
+                        font: D.DTK.fontManager.t9
+                    }
+                    SpinBox {
+                        Layout.fillWidth: true
+                        from: 0; to: 2000; stepSize: 4
+                        editable: true
+                        value: win.curY
+                        onValueModified: win.setOffY(value)
+                    }
+                }
+            }
+            Hint {
+                text: "点预览图里的六块区域或上面的按钮换位置。"
+                      + (win.tgt === "quote" && win.panel ? "和天气卡片碰上时排到它后面。" : "")
+                      + (win.quoteMode !== "off" && win.panel ? "点预览图里淡的那张卡片可直接切过去设置。" : "")
+                      + (win.tgt === "quote" || win.lockPanel ? "锁屏上位置和大小与桌面一样。" : "")
+            }
+        }
+    }
+
     // -------------------------------------------------------------------------------------------------------------- 内容
 
-    // 和 Windows 版的卡片设置窗口（web/card.html）一个布局：两栏，左边基本信息、卡片内容（再加“其他”），
-    // 右边位置（预览图 + 六个位置按钮 + 偏移）、天气画面；窗口窄了上下排。
-    // 这一版只有一张卡片、每块屏一样，所以没有页签和显示器；改完点“应用”才保存（要提权），不是改了马上存
-    ScrollView {
-        id: sv
+    // 参考 Windows 版的卡片设置窗口（web/card.html）：顶部固定页签按对象分组（天气卡片 / 每日一句 / 天气画面），
+    // 每个页签内部两栏布局（窄窗口自动上下排），同一张卡片的开关、外观、位置都在同一页完成，不再左右割裂
+    ColumnLayout {
         anchors.fill: parent
-        contentWidth: availableWidth
-        // contentHeight 必须显式给：不写的话靠 childrenRect 推断，Layout 常常推成 0，
-        // 内容比窗口高的部分就永远滚不到（看着就是“窗口太长、下面的设置不见了”）
-        contentHeight: content.implicitHeight + 28
-        clip: true
+        spacing: 0
 
-        GridLayout {
-            id: content
-            readonly property bool wide: sv.availableWidth >= 860
-            // 右栏定宽（预览图按它算）；预览图的尺寸由这里直接算，不能按栏的实际宽度再算高度：布局会来回算个没完
-            readonly property real rightW: wide ? 420 : width
-            readonly property real thumbW: Math.min(rightW - 32, 440)
-            width: Math.min(sv.availableWidth - 40, 1100)
-            x: (sv.availableWidth - width) / 2
-            y: 12
-            columns: wide ? 2 : 1
-            columnSpacing: 12
-            rowSpacing: 12
+        // 顶部固定页签栏
+        Item {
+            Layout.fillWidth: true
+            implicitHeight: 44
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 24
+                anchors.rightMargin: 24
+                spacing: 4
+                Repeater {
+                    model: win.pageTabs
+                    delegate: Item {
+                        id: tabItem
+                        required property var modelData
+                        readonly property bool on: win.activeTab === modelData.v
+                        readonly property bool dimmed: (modelData.v === "card" && !win.panel)
+                                                       || (modelData.v === "quote" && win.quoteMode === "off")
+                        implicitWidth: tabLabel.implicitWidth + 32
+                        Layout.fillHeight: true
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.topMargin: 4
+                            anchors.bottomMargin: 2
+                            radius: 6
+                            color: tabItem.on ? win.fade(win.ink, 0.06)
+                                 : tabMouse.containsMouse ? win.fade(win.ink, 0.04) : "transparent"
+                        }
+                        Row {
+                            id: tabLabel
+                            anchors.centerIn: parent
+                            spacing: 6
+                            Rectangle {
+                                visible: tabItem.modelData.v !== "scene"
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 6
+                                height: 6
+                                radius: 3
+                                color: tabItem.dimmed ? win.fade(win.ink, 0.28) : "#2bb673"
+                            }
+                            Label {
+                                text: tabItem.modelData.t
+                                font.weight: tabItem.on ? Font.DemiBold : Font.Normal
+                                opacity: tabItem.on ? 1 : (tabItem.dimmed ? 0.45 : 0.72)
+                            }
+                        }
+                        Rectangle {
+                            visible: tabItem.on
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            anchors.bottom: parent.bottom
+                            height: 3
+                            radius: 1.5
+                            color: win.accent
+                        }
+                        MouseArea {
+                            id: tabMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                win.activeTab = tabItem.modelData.v
+                                sv.contentItem.contentY = 0
+                            }
+                        }
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                Label {
+                    visible: win.activeTab === "card" && !win.panel
+                    text: "天气卡片已隐藏"
+                    opacity: 0.55
+                    font: D.DTK.fontManager.t9
+                }
+                Label {
+                    visible: win.activeTab === "quote" && win.quoteMode === "off"
+                    text: "每日一句未开启"
+                    opacity: 0.55
+                    font: D.DTK.fontManager.t9
+                }
+            }
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 1
+                color: win.lineColor
+            }
+        }
 
-            // ---- 左栏
+        ScrollView {
+            id: sv
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            contentWidth: availableWidth
+            contentHeight: pageWrap.implicitHeight + 28
+            clip: true
+
             ColumnLayout {
-                Layout.fillWidth: true
-                Layout.alignment: Qt.AlignTop
+                id: pageWrap
+                readonly property bool wide: sv.availableWidth >= 860
+                readonly property real rightW: wide ? 420 : width
+                readonly property real thumbW: Math.min(rightW - 32, 440)
+                width: Math.min(sv.availableWidth - 40, 1100)
+                x: (sv.availableWidth - width) / 2
+                y: 12
                 spacing: 12
 
+                // ================ 页签 1：天气卡片 ================
+                GridLayout {
+                    visible: win.activeTab === "card"
+                    Layout.fillWidth: true
+                    columns: pageWrap.wide ? 2 : 1
+                    columnSpacing: 12
+                    rowSpacing: 12
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignTop
+                        spacing: 12
                 Section {
                     title: "基本信息"
                     RowLayout {
@@ -1285,342 +1653,240 @@ D.ApplicationWindow {
                     }
                 }
 
-                // 每日一句：Windows 版的示例卡片 cards/quote.js，壁纸页面里跑它（host.js 当宿主）；位置在右栏“位置”里调
                 Section {
-                    title: "每日一句"
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 12
-                            FormLabel { text: "显示" }
-                            Segmented {
-                                options: win.quoteModes
-                                current: win.quoteMode
-                                onPicked: v => win.setQuoteMode(v)
-                            }
-                        }
-                        Hint {
-                            Layout.leftMargin: win.formIndent
-                            text: "一张单独的小卡片，每天零点换一句，高度随句子长短变。句子来自一言（hitokoto.cn），连不上网时用内置的几句；"
-                                  + "想用自己的句子，把“每日一句.txt”放进 /etc/wwp/（一行一句，出处写在“ — ”后面）"
-                        }
-                        RowLayout {   // 位置在右栏“位置”里调：这里给个入口，点了切到每日一句并滚到那里
-                            Layout.fillWidth: true
-                            visible: win.quoteMode !== "off"
-                            spacing: 12
-                            FormLabel { text: "位置" }
-                            Label {
-                                text: win.posName(win.quotePos)
-                                      + (win.quotePos[1] === "c" ? (win.quoteX ? "，偏 " + win.quoteX : "") : "，离" + (win.quotePos[1] === "l" ? "左" : "右") + "边 " + win.quoteX)
-                                      + "，离" + (win.quotePos[0] === "b" ? "下" : "上") + "边 " + win.quoteY
-                                opacity: 0.8
-                            }
-                            Item { Layout.fillWidth: true }
-                            D.Button {
-                                text: "调整位置"
-                                onClicked: win.editQuotePos()
-                            }
-                        }
+                    title: "显示"
+                    CheckRow {
+                        text: win.quoteMode === "off" ? "只显示天气画面，不显示卡片" : "不显示天气卡片"
+                        desc: "桌面和锁屏上都不画天气卡片，它的位置和卡片内容不起作用" + (win.quoteMode === "off" ? "" : "；每日一句照常显示")
+                        checked: !win.panel
+                        onToggled: on => win.panel = !on
+                    }
+                    CheckRow {
+                        enabled: win.panel
+                        opacity: win.panel ? 1 : 0.45
+                        text: win.quoteMode === "off" ? "锁屏上只显示天气，不显示卡片" : "锁屏上不显示天气卡片"
+                        desc: "锁屏时天气卡片淡出，回到桌面再显示"
+                        checked: !win.lockPanel
+                        onToggled: on => win.lockPanel = !on
                     }
                 }
+                    }
 
-                // 其他：Windows 版在托盘菜单里的几项
-                Section {
-                    title: "其他"
-                    RowLayout {
-                        Layout.fillWidth: true
+                    ColumnLayout {
+                        Layout.fillWidth: !pageWrap.wide
+                        Layout.preferredWidth: pageWrap.wide ? pageWrap.rightW : -1
+                        Layout.alignment: Qt.AlignTop
                         spacing: 12
-                        FormLabel { text: "刷新间隔"; w: win.labelW2 }
-                        SpinBox {
-                            Layout.preferredWidth: 140   // DTK 的 SpinBox 不限宽会撑满整行
-                            from: 5; to: 180; stepSize: 5
-                            editable: true
-                            value: win.refreshMin
-                            onValueModified: win.refreshMin = value
-                        }
-                        Label { text: "分钟"; Layout.fillWidth: true }
-                    }
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 2
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 12
-                            FormLabel { text: "播放动画"; w: win.labelW2 }
-                            SpinBox {
-                                Layout.preferredWidth: 140
-                                from: 5; to: 3600; stepSize: 5
-                                editable: true
-                                value: win.playSeconds
-                                onValueModified: win.playSeconds = value
-                            }
-                            Label { text: "秒"; Layout.fillWidth: true }
-                        }
-                        Hint {
-                            Layout.leftMargin: win.labelW2 + 12
-                            text: (win.mode === "minimal" ? "极简模式每段天气动画、" : "") + "雨后转晴时的彩虹都播这么久"
-                        }
-                    }
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 2
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 12
-                            FormLabel { text: "雨雪帧率"; w: win.labelW2 }
-                            FpsSlider {
-                                from: 5; to: 60
-                                fps: win.fps
-                                onPicked: v => win.fps = v
-                            }
-                        }
-                        Hint {
-                            Layout.leftMargin: win.labelW2 + 12
-                            text: "下雨、下雪、打雷时按它画，越高越流畅、越费 CPU。默认 " + win.defFps + " fps"
-                        }
-                    }
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 2
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 12
-                            FormLabel { text: "云的帧率"; w: win.labelW2 }
-                            FpsSlider {
-                                from: 1; to: win.maxCloudFps
-                                fps: win.cloudFps
-                                onPicked: v => win.cloudFps = v
-                            }
-                        }
-                        Hint {
-                            Layout.leftMargin: win.labelW2 + 12
-                            text: "云飘得慢，默认 " + win.defCloudFps + " fps 就够；调高更细腻，也更费 CPU"
-                        }
+
+                        PosPanel { thumbW: pageWrap.thumbW }
                     }
                 }
-            }
 
-            // ---- 右栏
-            ColumnLayout {
-                Layout.fillWidth: !content.wide
-                Layout.preferredWidth: content.wide ? content.rightW : -1
-                Layout.alignment: Qt.AlignTop
-                spacing: 12
+                // ================ 页签 2：每日一句 ================
+                GridLayout {
+                    visible: win.activeTab === "quote"
+                    Layout.fillWidth: true
+                    columns: pageWrap.wide ? 2 : 1
+                    columnSpacing: 12
+                    rowSpacing: 12
 
-                // 位置：上面预览图（按屏幕比例画出卡片的位置和大小，点六个区域之一把卡片挪过去，悬停时先画出虚影），
-                // 下面六个位置按钮和偏移（同 Windows 版）
-                Section {
-                    id: posSec
-                    title: "位置"
-                    Segmented {   // 开了每日一句：调哪张卡片的位置
-                        visible: win.quoteMode !== "off" && win.panel
-                        options: win.posTargets
-                        current: win.tgt
-                        onPicked: v => win.posTarget = v
-                    }
-                    Rounded {
-                        id: screenBox
-                        radius: 8
-                        readonly property real k: width / win.screenW
-                        readonly property rect card: win.rectAt(win.screenW, win.screenH, win.cardPos, win.cardX, win.cardY, win.cardHeight())
-                        readonly property rect quote: win.quoteRect(win.screenW, win.screenH, win.quotePos, win.quoteX)
-                        property string hoverPos: ""
-                        property bool overOther: false   // 鼠标在另一张卡片上：点了是换成调它，不画挪位置的虚影
-                        readonly property rect ghost: hoverPos !== "" ? win.targetRect(win.screenW, win.screenH, hoverPos) : Qt.rect(0, 0, 0, 0)
-                        Layout.alignment: Qt.AlignHCenter
-                        Layout.preferredWidth: content.thumbW
-                        Layout.preferredHeight: Math.round(content.thumbW * win.screenH / win.screenW)
-                        SkyGradient {}
-                        Image {
-                            anchors.fill: parent
-                            visible: win.mode !== "weather"
-                            source: win.backdropUrl
-                            sourceSize.width: 880
-                            fillMode: Image.PreserveAspectCrop
-                            asynchronous: true
-                        }
-                        SkyGradient {   // 叠加时半透明的天空
-                            visible: win.mode === "overlay"
-                            opacity: win.skyOpacity
-                        }
-                        Rectangle {   // 太阳：叠加时日月照常不透明；极简模式平时不画天气
-                            visible: win.mode !== "minimal"
-                            x: parent.width * 0.12
-                            y: parent.height * 0.14
-                            width: parent.width * 0.07
-                            height: width
-                            radius: width / 2
-                            color: "#ffd66b"
-                        }
-                        Cloud {
-                            visible: win.mode !== "minimal"
-                            x: parent.width * 0.26
-                            y: parent.height * 0.22
-                            opacity: win.mode === "overlay" ? win.cloudAlpha : 0.95
-                        }
-                        Rectangle {   // 任务栏
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.bottom: parent.bottom
-                            height: Math.max(3, parent.height * win.num(win.orig.ground, 0.0444, 0, 0.3))
-                            color: "#ccf2f5fa"
-                        }
-                        Rectangle {   // 悬停位置的虚影
-                            visible: win.curShown && !screenBox.overOther && screenBox.hoverPos !== "" && screenBox.hoverPos !== win.curPos
-                            x: screenBox.ghost.x * screenBox.k
-                            y: screenBox.ghost.y * screenBox.k
-                            width: screenBox.ghost.width * screenBox.k
-                            height: screenBox.ghost.height * screenBox.k
-                            radius: 14 * screenBox.k
-                            color: "#26ffffff"
-                            border.width: 1.5
-                            border.color: "#b3ffffff"
-                        }
-                        Rectangle {   // 天气卡片（只显示天气画面时淡一点；开着每日一句时就不画了），调的不是它时也淡一点
-                            visible: win.panel || win.quoteMode === "off"
-                            x: screenBox.card.x * screenBox.k
-                            y: screenBox.card.y * screenBox.k
-                            width: screenBox.card.width * screenBox.k
-                            height: screenBox.card.height * screenBox.k
-                            radius: 14 * screenBox.k
-                            color: "#66ffffff"
-                            border.color: "#e6ffffff"
-                            opacity: !win.panel ? 0.35 : win.tgt === "card" ? 1 : 0.5
-                            Behavior on x { enabled: win.ready; NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
-                            Behavior on y { enabled: win.ready; NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
-                            Behavior on height { enabled: win.ready; NumberAnimation { duration: 150 } }
-                        }
-                        Rectangle {   // 每日一句：里面两道横线当文字
-                            visible: win.quoteMode !== "off"
-                            x: screenBox.quote.x * screenBox.k
-                            y: screenBox.quote.y * screenBox.k
-                            width: screenBox.quote.width * screenBox.k
-                            height: screenBox.quote.height * screenBox.k
-                            radius: 14 * screenBox.k
-                            color: "#66ffffff"
-                            border.color: "#e6ffffff"
-                            opacity: win.tgt === "quote" ? 1 : 0.5
-                            Behavior on x { enabled: win.ready; NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
-                            Behavior on y { enabled: win.ready; NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
-                            Column {
-                                anchors.centerIn: parent
-                                spacing: Math.max(2, parent.height * 0.14)
-                                Repeater {
-                                    model: [0.78, 0.5]
-                                    delegate: Rectangle {
-                                        required property real modelData
-                                        width: screenBox.quote.width * screenBox.k * modelData
-                                        height: Math.max(1.5, screenBox.quote.height * screenBox.k * 0.1)
-                                        radius: height / 2
-                                        color: "#ccffffff"
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignTop
+                        spacing: 12
+
+                        Section {
+                            title: "显示与句子"
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 12
+                                    FormLabel { text: "显示" }
+                                    Segmented {
+                                        options: win.quoteModes
+                                        current: win.quoteMode
+                                        onPicked: v => win.setQuoteMode(v)
+                                    }
+                                }
+                                Hint {
+                                    Layout.leftMargin: win.formIndent
+                                    text: "每天零点自动换一句。句子来自一言（hitokoto.cn），连不上网时用内置句；想用自己的句子，把“每日一句.txt”放进 /etc/wwp/（一行一句，出处写在“ — ”后面）"
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    visible: win.quoteMode !== "off"
+                                    spacing: 12
+                                    FormLabel { text: "操作" }
+                                    Button {
+                                        text: "换一句"
+                                        enabled: !backend.busy && win.quoteMode !== "off"
+                                        onClicked: win.nextQuote()
+                                    }
+                                    Hint {
+                                        text: "立即保存配置并通知壁纸更换新句子"
                                     }
                                 }
                             }
                         }
-                        Repeater {   // 六个点击区：三列两行
-                            model: win.positions
-                            delegate: MouseArea {
-                                required property var modelData
-                                x: "lcr".indexOf(modelData.p[1]) * screenBox.width / 3
-                                y: modelData.p[0] === "t" ? 0 : screenBox.height / 2
-                                width: screenBox.width / 3
-                                height: screenBox.height / 2
-                                enabled: win.curShown
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onContainsMouseChanged: {
-                                    if (containsMouse)
-                                        screenBox.hoverPos = modelData.p
-                                    else if (screenBox.hoverPos === modelData.p)
-                                        screenBox.hoverPos = ""
+
+                        Section {
+                            title: "外观与字体"
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                enabled: win.quoteMode !== "off"
+                                opacity: win.quoteMode !== "off" ? 1 : 0.45
+                                spacing: 12
+
+                                CheckRow {
+                                    text: "显示卡片背景"
+                                    desc: "开启时使用固定 336 px 毛玻璃卡片；关闭后去掉背景和边框，长度够时与出处排成一行，宽度可自由调节"
+                                    checked: win.quoteBg
+                                    onToggled: on => win.quoteBg = on
                                 }
-                                onClicked: win.setPos(modelData.p)
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    visible: !win.quoteBg
+                                    spacing: 10
+                                    FormLabel { text: "宽度"; w: win.labelW2 }
+                                    Slider {
+                                        Layout.fillWidth: true
+                                        implicitHeight: handle ? handle.height : 24
+                                        from: win.cardW
+                                        to: Math.max(1200, win.screenW)
+                                        stepSize: 8
+                                        snapMode: Slider.SnapAlways
+                                        highlightedPassedGroove: true
+                                        value: win.quoteWidth
+                                        onMoved: win.quoteWidth = Math.round(value)
+                                    }
+                                    Label {
+                                        text: win.quoteWidth + " px"
+                                        Layout.preferredWidth: 56
+                                        horizontalAlignment: Text.AlignRight
+                                        opacity: 0.75
+                                    }
+                                    Button {
+                                        flat: true
+                                        text: "默认"
+                                        enabled: win.quoteWidth !== win.defQuoteW
+                                        onClicked: win.quoteWidth = win.defQuoteW
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 10
+                                    FormLabel { text: "字体大小"; w: win.labelW2 }
+                                    Slider {
+                                        Layout.fillWidth: true
+                                        implicitHeight: handle ? handle.height : 24
+                                        from: 12
+                                        to: 48
+                                        stepSize: 1
+                                        snapMode: Slider.SnapAlways
+                                        highlightedPassedGroove: true
+                                        value: win.effectiveQuoteFontSize
+                                        onMoved: win.quoteFontSize = Math.round(value)
+                                    }
+                                    Label {
+                                        text: win.effectiveQuoteFontSize + " px"
+                                        Layout.preferredWidth: 56
+                                        horizontalAlignment: Text.AlignRight
+                                        opacity: 0.75
+                                    }
+                                    Button {
+                                        flat: true
+                                        text: "默认"
+                                        enabled: win.quoteFontSize !== 0
+                                        onClicked: win.quoteFontSize = 0
+                                    }
+                                }
+                                Hint {
+                                    Layout.leftMargin: win.labelW2 + 10
+                                    text: "无卡片背景默认 20 px（与锁屏日期一致），有卡片背景默认 16 px；多行时出处字号自动按比例缩放"
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 10
+                                    FormLabel { text: "字体颜色"; w: win.labelW2 }
+                                    Row {
+                                        spacing: 8
+                                        Repeater {
+                                            model: win.quoteColors
+                                            delegate: Item {
+                                                id: sw
+                                                required property string modelData
+                                                readonly property bool picked: win.quoteColor.trim().toLowerCase() === modelData
+                                                width: 26
+                                                height: 26
+                                                Rectangle {
+                                                    anchors.fill: parent
+                                                    radius: 13
+                                                    color: "transparent"
+                                                    border.width: sw.picked ? 2 : 0
+                                                    border.color: win.accent
+                                                }
+                                                Rectangle {
+                                                    anchors.centerIn: parent
+                                                    width: 18
+                                                    height: 18
+                                                    radius: 9
+                                                    color: sw.modelData
+                                                    border.width: 1
+                                                    border.color: win.fade(win.ink, 0.25)
+                                                }
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: win.quoteColor = sw.modelData
+                                                }
+                                            }
+                                        }
+                                    }
+                                    TextField {
+                                        Layout.preferredWidth: 104
+                                        placeholderText: "#ffffff"
+                                        text: win.quoteColor
+                                        onTextEdited: win.quoteColor = text
+                                    }
+                                    Button {
+                                        flat: true
+                                        text: "默认"
+                                        enabled: win.quoteColor.trim().toLowerCase() !== "#ffffff"
+                                        onClicked: win.quoteColor = "#ffffff"
+                                    }
+                                }
                             }
-                        }
-                        MouseArea {   // 点另一张卡片（淡的那张）：换成调它
-                            readonly property rect r: win.tgt === "quote" ? screenBox.card : screenBox.quote
-                            visible: win.quoteMode !== "off" && win.panel
-                            x: r.x * screenBox.k
-                            y: r.y * screenBox.k
-                            width: r.width * screenBox.k
-                            height: r.height * screenBox.k
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onContainsMouseChanged: screenBox.overOther = containsMouse
-                            onVisibleChanged: if (!visible) screenBox.overOther = false
-                            onClicked: win.posTarget = win.tgt === "quote" ? "card" : "quote"
                         }
                     }
+
                     ColumnLayout {
-                        Layout.fillWidth: true
-                        enabled: win.curShown
-                        opacity: win.curShown ? 1 : 0.45
+                        Layout.fillWidth: !pageWrap.wide
+                        Layout.preferredWidth: pageWrap.wide ? pageWrap.rightW : -1
+                        Layout.alignment: Qt.AlignTop
                         spacing: 12
-                        GridLayout {
-                            Layout.fillWidth: true
-                            columns: 3
-                            columnSpacing: 6
-                            rowSpacing: 6
-                            Repeater {
-                                model: win.positions
-                                delegate: PosButton {
-                                    required property var modelData
-                                    pos: modelData.p
-                                    label: modelData.t
-                                }
-                            }
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 12
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                Layout.preferredWidth: 100
-                                spacing: 4
-                                Label {
-                                    text: (win.curPos[1] === "l" ? "离左边" : win.curPos[1] === "r" ? "离右边" : "离中线（正数往右）") + " · 像素"
-                                    opacity: 0.7
-                                    font: D.DTK.fontManager.t9
-                                }
-                                SpinBox {
-                                    Layout.fillWidth: true
-                                    from: win.curPos[1] === "c" ? -2000 : 0; to: 2000; stepSize: 4
-                                    editable: true
-                                    value: win.curX
-                                    onValueModified: win.setOffX(value)
-                                }
-                            }
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                Layout.preferredWidth: 100
-                                spacing: 4
-                                Label {
-                                    text: (win.curPos[0] === "b" ? "离下边（任务栏上方）" : "离上边") + " · 像素"
-                                    opacity: 0.7
-                                    font: D.DTK.fontManager.t9
-                                }
-                                SpinBox {
-                                    Layout.fillWidth: true
-                                    from: 0; to: 2000; stepSize: 4
-                                    editable: true
-                                    value: win.curY
-                                    onValueModified: win.setOffY(value)
-                                }
-                            }
-                        }
-                        Hint {
-                            text: (win.quoteMode !== "off" && win.panel
-                                   ? "现在调的是" + (win.tgt === "quote" ? "每日一句" : "天气卡片") + "（在最上面切换，或点预览图里淡的那张卡片）。" : "")
-                                  + "点预览图里的六块区域或上面的按钮换位置。"
-                                  + (win.tgt === "quote" && win.panel ? "和天气卡片碰上时排到它后面。" : "")
-                                  + (win.tgt === "quote" || win.lockPanel ? "锁屏上卡片的位置和大小与桌面一样。" : "")
-                        }
+
+                        PosPanel { thumbW: pageWrap.thumbW }
                     }
                 }
 
-                // 天气画面：模式、底层壁纸、叠加时的不透明度（预览在上面的位置图里）、节日装饰，以及要不要卡片
+                // ================ 页签 3：天气画面 ================
+                GridLayout {
+                    visible: win.activeTab === "scene"
+                    Layout.fillWidth: true
+                    columns: pageWrap.wide ? 2 : 1
+                    columnSpacing: 12
+                    rowSpacing: 12
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignTop
+                        spacing: 12
                 Section {
                     title: "天气画面"
                     ColumnLayout {
@@ -1663,7 +1929,10 @@ D.ApplicationWindow {
                         Button {
                             text: win.backdrop === "" && win.mode === "overlay" ? "选择壁纸…" : "更换…"
                             highlighted: win.backdrop === "" && win.mode === "overlay"
-                            onClicked: wallDialog.show()
+                            onClicked: {
+                                win.wallTab = win.solidWalls.indexOf(win.backdrop) >= 0 ? "solid" : "image"
+                                wallDialog.show()
+                            }
                         }
                     }
                     GridLayout {
@@ -1716,40 +1985,119 @@ D.ApplicationWindow {
                         }
                     }
 
-                    Divider {}
-                    CheckRow {
-                        text: "节日装饰与彩蛋"
-                        desc: "春节、中秋、圣诞等节日的装饰，和一些小彩蛋"
-                        checked: win.festive
-                        onToggled: on => win.festive = on
+
+                            Divider {}
+                            CheckRow {
+                                text: "节日装饰与彩蛋"
+                                desc: "春节、中秋、圣诞等节日的装饰，和一些小彩蛋"
+                                checked: win.festive
+                                onToggled: on => win.festive = on
+                            }
+                        }
+                        Section {
+                            title: "刷新与性能"
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 12
+                                FormLabel { text: "刷新间隔"; w: win.labelW2 }
+                                SpinBox {
+                                    Layout.preferredWidth: 140   // DTK 的 SpinBox 不限宽会撑满整行
+                                    from: 5; to: 180; stepSize: 5
+                                    editable: true
+                                    value: win.refreshMin
+                                    onValueModified: win.refreshMin = value
+                                }
+                                Label { text: "分钟"; Layout.fillWidth: true }
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 12
+                                    FormLabel { text: "播放动画"; w: win.labelW2 }
+                                    SpinBox {
+                                        Layout.preferredWidth: 140
+                                        from: 5; to: 3600; stepSize: 5
+                                        editable: true
+                                        value: win.playSeconds
+                                        onValueModified: win.playSeconds = value
+                                    }
+                                    Label { text: "秒"; Layout.fillWidth: true }
+                                }
+                                Hint {
+                                    Layout.leftMargin: win.labelW2 + 12
+                                    text: (win.mode === "minimal" ? "极简模式每段天气动画、" : "") + "雨后转晴时的彩虹都播这么久"
+                                }
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 12
+                                    FormLabel { text: "雨雪帧率"; w: win.labelW2 }
+                                    FpsSlider {
+                                        from: 5; to: 60
+                                        fps: win.fps
+                                        onPicked: v => win.fps = v
+                                    }
+                                }
+                                Hint {
+                                    Layout.leftMargin: win.labelW2 + 12
+                                    text: "下雨、下雪、打雷时按它画，越高越流畅、越费 CPU。默认 " + win.defFps + " fps"
+                                }
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 12
+                                    FormLabel { text: "云的帧率"; w: win.labelW2 }
+                                    FpsSlider {
+                                        from: 1; to: win.maxCloudFps
+                                        fps: win.cloudFps
+                                        onPicked: v => win.cloudFps = v
+                                    }
+                                }
+                                Hint {
+                                    Layout.leftMargin: win.labelW2 + 12
+                                    text: "云飘得慢，默认 " + win.defCloudFps + " fps 就够；调高更细腻，也更费 CPU"
+                                }
+                            }
+                        }
                     }
-                    // 只管天气卡片，每日一句由它自己那一栏管：开着每日一句时文字说清楚
-                    CheckRow {
-                        text: win.quoteMode === "off" ? "只显示天气画面，不显示卡片" : "不显示天气卡片"
-                        desc: "桌面和锁屏上都不画天气卡片，它的位置和卡片内容不起作用" + (win.quoteMode === "off" ? "" : "；每日一句照常显示")
-                        checked: !win.panel
-                        onToggled: on => win.panel = !on
-                    }
-                    CheckRow {
-                        enabled: win.panel
-                        opacity: win.panel ? 1 : 0.45
-                        text: win.quoteMode === "off" ? "锁屏上只显示天气，不显示卡片" : "锁屏上不显示天气卡片"
-                        desc: "锁屏时天气卡片淡出，回到桌面再显示"
-                        checked: !win.lockPanel
-                        onToggled: on => win.lockPanel = !on
+
+                    ColumnLayout {
+                        Layout.fillWidth: !pageWrap.wide
+                        Layout.preferredWidth: pageWrap.wide ? pageWrap.rightW : -1
+                        Layout.alignment: Qt.AlignTop
+                        spacing: 12
+
+                        Section {
+                            title: "画面预览"
+                            ScreenPreview {
+                                interactive: false
+                                thumbW: pageWrap.thumbW
+                            }
+                            Hint {
+                                text: "调底层壁纸或天空、云的不透明度时，预览图实时更新"
+                            }
+                        }
                     }
                 }
-            }
 
-            Hint {
-                Layout.columnSpan: content.columns
-                Layout.leftMargin: 4
-                text: "配置文件是 " + backend.configPath + "，也可以直接手改（字段见 README），保存后几秒内生效"
+                Hint {
+                    Layout.leftMargin: 4
+                    text: "配置文件是 " + backend.configPath + "，也可以直接手改（字段见 README），保存后几秒内生效"
+                }
             }
         }
     }
 
     footer: Pane {
+        z: 10
         padding: 12
         leftPadding: 24
         rightPadding: 24

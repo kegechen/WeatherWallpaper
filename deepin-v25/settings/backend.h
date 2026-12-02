@@ -29,6 +29,7 @@ public:
     // 结果由 saved 信号给出（cfg 是实际写进去的配置）
     Q_INVOKABLE void save(const QVariantMap &cfg, const QString &image);
     Q_INVOKABLE QStringList systemWallpapers() const;
+    Q_INVOKABLE QStringList solidWallpapers() const;
     Q_INVOKABLE QUrl fileUrl(const QString &path) const { return QUrl::fromLocalFile(path); }
     Q_INVOKABLE QString localPath(const QUrl &url) const { return url.toLocalFile(); }
     // 桌面 / 锁屏现在是不是天气壁纸：{ ok, desktop, lockscreen }（ok = wwp-set 能用）

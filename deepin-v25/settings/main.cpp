@@ -1,11 +1,17 @@
 // 天气壁纸设置窗口：改 /etc/wwp/weather.json（位置、底层壁纸、模式、卡片），壁纸页面每 2 秒看一次配置，保存后马上生效。
 #include "backend.h"
 
+#include <functional>
+#include <memory>
+
+#include <QDir>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QQuickWindow>
+#include <QTimer>
 
 int main(int argc, char *argv[])
 {
@@ -25,5 +31,35 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app, [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);
     engine.loadFromModule("WwpSettings", "Main");
+
+    // 调试用：--shot <目录> 在 offscreen 下把三个页签截成 PNG 后退出，方便预览布局
+    const QStringList args = app.arguments();
+    const int shotIdx = args.indexOf(QStringLiteral("--shot"));
+    if (shotIdx >= 0 && shotIdx + 1 < args.size() && !engine.rootObjects().isEmpty()) {
+        const QString outDir = args.at(shotIdx + 1);
+        QDir().mkpath(outDir);
+        if (auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().first())) {
+            const QStringList tabs = { QStringLiteral("card"), QStringLiteral("quote"), QStringLiteral("scene") };
+            auto step = std::make_shared<int>(0);
+            auto next = std::make_shared<std::function<void()>>();
+            *next = [win, outDir, tabs, step, next]() {
+                if (*step >= tabs.size()) {
+                    for (QWindow *w : QGuiApplication::allWindows())
+                        w->close();
+                    QCoreApplication::exit(0);
+                    return;
+                }
+                const QString tab = tabs.at(*step);
+                win->setProperty("activeTab", tab);
+                QTimer::singleShot(350, win, [win, outDir, tab, step, next]() {
+                    win->grabWindow().save(outDir + QStringLiteral("/tab-") + tab + QStringLiteral(".png"));
+                    (*step)++;
+                    (*next)();
+                });
+            };
+            QTimer::singleShot(600, win, [next]() { (*next)(); });
+        }
+    }
+
     return app.exec();
 }

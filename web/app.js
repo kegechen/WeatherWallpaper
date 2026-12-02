@@ -685,7 +685,7 @@
       night: 1 - daylight, daylight,                      // 0 白天 … 1 深夜
       weather: { rain: cur.rain, snow: cur.snow, cloud: cur.cloud, fog: cur.fog, thunder: cur.thunder, wind: cur.windX },   // 0–1；wind 正 = 往右吹
       date: fxDate(), preview: preview !== 'live',
-      cards: shownCards().map(c => ({ x: c.x, y: c.y, w: CARD_W, h: cardH(c) })),
+      cards: shownCards().map(c => ({ x: c.x, y: c.y, w: cardW(c), h: cardH(c) })),
       state: u.state,                                     // 这个效果自己的存储（每次出现时清空）
       free: (x, w, y0, y1) => placeX(x, w, y0, y1),       // 宽 w 的东西在 [y0, y1] 这段高度上、离 x 最近又不被卡片挡住的中心 x
       glow: (c, x, y, r, a = 1) => {                      // 柔光（叠加发光）；颜色写 #rrggbb
@@ -853,12 +853,11 @@
     const storm = clamp(cur.rain * 0.7 + cur.thunder * 0.3 + cur.dark, 0, 1);
     const vis = (1 - smooth(0.45, 1, cur.cloud) * 0.93) * (1 - cur.fog * 0.6);
     const starA = (1 - smooth(-14, -5, e)) * (1 - smooth(0.25, 0.75, cur.cloud)) * (1 - cur.fog);
-    // 月亮升起来就画，不管白天黑夜：夜里亮、带光晕；白天是蓝天上淡淡的一块，细月牙离太阳太近、天一阴、起雾就看不见
+    // 月亮只在夜里画：太阳落到 -6° 后淡入，天亮前从 -2° 起淡出；夜里云厚就淡一点，雾里看不见
     const mp = moonPos(t, li), night = 1 - smooth(-6, -2, e);
-    const dayMoon = 0.55 * smooth(0.15, 0.4, (1 - Math.cos(TAU * mp.age / SYN)) / 2) * (1 - smooth(0.3, 0.75, cur.cloud)) * (1 - cur.fog);
     const moonV = mp.p > 0 && mp.p < 1
       ? smooth(0, 0.04, mp.p) * (1 - smooth(0.96, 1, mp.p)) * (1 - cur.fog * 0.6)
-        * (night * (1 - smooth(0.55, 1, cur.cloud) * 0.9) + (1 - night) * dayMoon) : 0;
+        * night * (1 - smooth(0.55, 1, cur.cloud) * 0.9) : 0;
     mp.night = night;
     const sunV = vis * smooth(-4, 0.5, e);
     const rays = sunV > 0.3 && (1 - smooth(1, 22, e)) < 0.97;   // 与 drawSun 画光芒的条件一致
@@ -1265,6 +1264,7 @@
   // 天气卡片的 CSS 尺寸：宽固定（style.css 的 .card、宿主 src/CardLayout.cs 的 W），高度每张卡片按显示的内容不同，宿主在 layout 里给（CardLayout.HeightOf）；
   // 没给高度（浏览器里调试）按全显示的高度算。卡片两边的让位边距 16
   const CARD_W = 336, CARD_H = 446;
+  const cardW = c => c && c.w > 0 ? c.w : CARD_W;
   const cardH = c => c.h || CARD_H;
   // 屏幕上看得见的卡片（装饰绕开它们、交给效果脚本的 fx.cards）：自定义卡片藏着的（还没画好、出错了，见 cards.js）不算，那块地方是空的。
   // cardEls 在下面「天气卡片」里定义：这里只在画每一帧时调用，那时早就有了
@@ -1274,7 +1274,7 @@
   });
   // 在 [y0, y1] 这段高度上，卡片没挡住的横向空地 [[a, b], ...]（CSS 像素，卡片两边再让出一点）
   function freeSpans(y0, y1) {
-    const bl = shownCards().filter(c => c.y < y1 && c.y + cardH(c) > y0).map(c => [c.x - 16, c.x + CARD_W + 16]).sort((a, b) => a[0] - b[0]);
+    const bl = shownCards().filter(c => c.y < y1 && c.y + cardH(c) > y0).map(c => [c.x - 16, c.x + cardW(c) + 16]).sort((a, b) => a[0] - b[0]);
     const out = [];
     let x = 0;
     for (const [a, b] of bl) { if (a > x) out.push([x, a]); x = Math.max(x, b); }
@@ -1957,8 +1957,11 @@
       e.gone = false;   // 淡出中又回来了：别让排好的删除把它撤掉
       const x = c.x == null ? 0 : c.x, y = c.y == null ? 0 : c.y;   // 没有位置的消息不会来；这里只是防御
       if (x !== e.x || y !== e.y) { e.x = x; e.y = y; e.el.style.left = x + 'px'; e.el.style.top = y + 'px'; }
+      const cw = cardW(c) + 'px';
+      if (cw !== e.w) { e.w = cw; e.el.style.width = cw; }
       const h = c.h ? c.h + 'px' : 'auto';   // 浏览器里调试没有宿主算的高度：按内容撑开
       if (h !== e.h) { e.h = h; e.el.style.height = h; }
+      e.el.classList.toggle('plain', !!c.plain);
       // 自定义卡片：内容由 cards.js 跑用户脚本画（放在卡片里的 iframe 里），显隐也归它管（第一次画好才淡入，出错就藏起来）
       if (c.script) {
         // 原来是天气卡片（settings.json 里给它加了 Script）：先藏起来，和新建的一样等脚本画好再显示（不然空着的毛玻璃框摆在那，装饰还要绕开它）

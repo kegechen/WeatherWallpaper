@@ -195,7 +195,20 @@ listen('message', e => {
 html.auto, html.auto body { height: auto; }   /* 高度随内容变（autoHeight）：不撑满，内容多高 html 就多高，页面按它量卡片该多高（fit） */
 body { box-sizing: border-box; padding: 16px 20px; color: #fff; font: 14px/1.45 "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   text-shadow: 0 1px 4px rgba(0,0,0,.3); user-select: none; cursor: default; }</style>
-<style id="u"></style></head><body></body></html>`;
+<style id="u"></style><style>
+html.qstyle body { color: var(--qcolor, #fff); text-shadow: var(--qshadow, 0 1px 4px rgba(0,0,0,.3)); }
+html.qstyle .q { font-size: var(--qfs, 16px); color: var(--qcolor, #fff); }
+html.qstyle .from { font-size: var(--qfrom, 12.5px); color: var(--qcolor, #fff); }
+html.plain body { padding: 4px 8px; font: 400 var(--qfs, 20px)/1.5 sans-serif; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+html.plain .q { font-size: var(--qfs, 20px); line-height: 1.5; font-weight: 400; }
+html.plain .from { font-size: var(--qfrom, 16px); line-height: 1.5; font-weight: 400; opacity: .92; }
+html.plain.plain-one body { display: flex; align-items: baseline; white-space: nowrap; }
+html.plain.plain-one.align-l body { justify-content: flex-start; }
+html.plain.plain-one.align-c body { justify-content: center; }
+html.plain.plain-one.align-r body { justify-content: flex-end; }
+html.plain.plain-one .q { display: inline; -webkit-line-clamp: unset; overflow: visible; }
+html.plain.plain-one .from { display: inline; margin-top: 0; margin-left: .6em; font-size: var(--qfs, 20px); text-align: left; opacity: 1; flex: none; }
+</style></head><body></body></html>`;
 
   // ------------------------------------------------------------------ HTML 检查（白名单）
   const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -346,19 +359,25 @@ body { box-sizing: border-box; padding: 16px 20px; color: #fff; font: 14px/1.45 
     let r = runners.get(c.id);
     // reported = 上次报给宿主的状态；null = 还没报过：第一次不管好坏都报一次（页面重新载入过，宿主那边可能还记着上一个页面报的错误）
     if (!r) { r = { id: c.id, gen: 0, seq: 0, pn: 0, kills: 0, err: '', reported: null, shown: false }; runners.set(c.id, r); }
-    const h = c.h || 160, resized = r.h != null && r.h !== h;
-    r.h = h;
+    const w = c.w > 0 ? c.w : cardW(), h = c.h || 160;
+    const plain = !!c.plain, align = c.align === 'l' || c.align === 'r' ? c.align : 'c';
+    const fontSize = c.fontSize > 0 ? Math.max(12, Math.min(48, Math.round(c.fontSize))) : 0;
+    const color = typeof c.color === 'string' && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(c.color.trim()) ? c.color.trim() : '';
+    const styleChanged = (r.w != null && r.w !== w) || (r.plain != null && r.plain !== plain) || (r.align != null && r.align !== align) || (r.fontSize != null && r.fontSize !== fontSize) || (r.color != null && r.color !== color);
+    const resized = r.h != null && r.h !== h;
+    r.w = w; r.h = h; r.plain = plain; r.align = align; r.fontSize = fontSize; r.color = color;
     // 自动高度的卡片：版面里的高度就是刚才报的（fitH）→ 内容没变，不用因为「高度改了」重画；对不上（宿主那边没记下、还没来得及采用）就再报一次
     const fitted = !!(r.def && r.def.auto && r.fitH);
     const same = fitted && Math.round(h) === r.fitH;
-    if (fitted && !same) post({ t: 'cfit', id: r.id, h: r.fitH });
+    if (fitted && !same && !styleChanged) post({ t: 'cfit', id: r.id, h: r.fitH });
     if (r.el !== el) { r.el = el; makeFrame(r); }
+    if (styleChanged && r.doc) { applyPlain(r); if (r.def && r.def.auto) fit(r); }
     if (r.script !== c.script || r.v !== c.v) {
       r.script = c.script; r.v = c.v; r.kills = 0;
       stop(r);
       if (NOCARDS) { fail(r, '壁纸页面接连崩溃了几次，自定义卡片先停止运行：半小时后或者改过卡片脚本后会重新运行'); return; }
       load(r);
-    } else if (resized && !same && r.state === 'ready') { if (r.busy) r.again = true; else tick(r); }   // 卡片高度改了：按新尺寸马上重画（正在画的那张画完再来一轮）
+    } else if (resized && !same && !styleChanged && r.state === 'ready') { if (r.busy) r.again = true; else tick(r); }   // 卡片高度改了：按新尺寸马上重画（正在画的那张画完再来一轮）
   }
 
   /** 卡片没了（删掉、挪到别的屏、开始淡出）：停掉脚本。el = 那张卡片的元素（同一个 id 已经换成新元素时不动新的） */
@@ -532,7 +551,7 @@ body { box-sizing: border-box; padding: 16px 20px; color: #fff; font: 14px/1.45 
     watch();
     let weather = null;
     try { weather = getWeather(); } catch (e) { /* 天气数据有问题：当没有 */ }
-    r.worker.postMessage({ t: 'tick', seq: r.seq, now: Date.now(), weather, w: cardW() - 2, h: Math.round(r.h - 2), name: r.def.name, manual });
+    r.worker.postMessage({ t: 'tick', seq: r.seq, now: Date.now(), weather, w: (r.w || cardW()) - 2, h: Math.round(r.h - 2), name: r.def.name, manual });
   }
   /** 点了「刷新」的那一轮结束了（err 为空 = 画好了）：告诉宿主，宿主转给卡片设置窗口。
    *  queued = 排在正在画的那一轮后面、还没开始的也算：这张卡片画不成了（被停掉、重新加载、这一轮被放弃），告诉它原因（可以再点） */
@@ -625,6 +644,7 @@ body { box-sizing: border-box; padding: 16px 20px; color: #fff; font: 14px/1.45 
     const frag = d.createDocumentFragment();
     for (const n of p.nodes) frag.appendChild(d.importNode(n, true));
     d.body.replaceChildren(frag);
+    applyPlain(r);
     if (p.auto) {
       fit(r);
       // 图片还没解码完：它撑开的高度等加载完（解码失败也算）再量一次
@@ -634,10 +654,43 @@ body { box-sizing: border-box; padding: 16px 20px; color: #fff; font: 14px/1.45 
 
   /** 自动高度（autoHeight）的卡片：量内容多高（上下边框各 1px 加上），变了就报给宿主。宿主按它重排，再把新高度发回 layout（update 里认出来，不重画）。
    *  和宿主 CustomCards.MinHeight / MaxHeight 一致 */
-  const FIT_MIN = 64, FIT_MAX = 720;
+  function isDarkHex(hex) {
+    if (!hex) return false;
+    const h = hex.length === 4 ? hex[1] + hex[1] + hex[2] + hex[2] + hex[3] + hex[3] : hex.slice(1);
+    const rr = parseInt(h.slice(0, 2), 16), gg = parseInt(h.slice(2, 4), 16), bb = parseInt(h.slice(4, 6), 16);
+    return (0.299 * rr + 0.587 * gg + 0.114 * bb) / 255 < 0.42;
+  }
+  function colorShadow(hex, plain) {
+    if (isDarkHex(hex)) return plain ? '0 1px 3px rgba(255,255,255,.55), 0 0 8px rgba(255,255,255,.35)' : '0 1px 2px rgba(255,255,255,.3)';
+    return plain ? '0 1px 4px rgba(0,0,0,.42), 0 2px 12px rgba(0,0,0,.28)' : '0 1px 4px rgba(0,0,0,.35)';
+  }
+  function applyPlain(r) {
+    if (!r.doc) return;
+    const de = r.doc.documentElement, cl = de.classList, st = de.style;
+    const plain = !!r.plain, fs = r.fontSize || (plain ? 20 : 16), col = r.color || '#ffffff';
+    const hasCustom = plain || r.fontSize > 0 || !!r.color;
+    cl.toggle('qstyle', hasCustom);
+    if (hasCustom) {
+      st.setProperty('--qfs', fs + 'px');
+      st.setProperty('--qfrom', Math.max(12, Math.round(fs * 0.78)) + 'px');
+      st.setProperty('--qcolor', col);
+      st.setProperty('--qshadow', colorShadow(r.color, plain));
+    } else {
+      st.removeProperty('--qfs'); st.removeProperty('--qfrom'); st.removeProperty('--qcolor'); st.removeProperty('--qshadow');
+    }
+    cl.toggle('plain', plain);
+    cl.remove('align-l', 'align-c', 'align-r', 'plain-one');
+    if (!plain) return;
+    cl.add('align-' + (r.align === 'l' || r.align === 'r' ? r.align : 'c'));
+    cl.add('plain-one');
+    const avail = de.clientWidth || (r.w || cardW());
+    if (r.doc.body.scrollWidth > avail + 1) cl.remove('plain-one');
+  }
+  const FIT_MIN = 64, FIT_PLAIN_MIN = 32, FIT_MAX = 720;
   function fit(r) {
     if (!r.doc || !r.def || !r.def.auto) return;
-    const h = Math.max(FIT_MIN, Math.min(FIT_MAX, Math.ceil(r.doc.documentElement.getBoundingClientRect().height) + 2));
+    const minH = r.plain ? FIT_PLAIN_MIN : FIT_MIN;
+    const h = Math.max(minH, Math.min(FIT_MAX, Math.ceil(r.doc.documentElement.getBoundingClientRect().height) + (r.plain ? 0 : 2)));
     if (h === r.fitH) return;
     r.fitH = h;
     post({ t: 'cfit', id: r.id, h });

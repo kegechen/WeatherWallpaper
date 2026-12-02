@@ -18,6 +18,7 @@ const QString kWwpSet = QStringLiteral("/usr/local/bin/wwp-set");
 const QString kPkgRoot = QStringLiteral("/usr/local/share/wallpapers/wwp/");
 const QString kPackage = kPkgRoot + QStringLiteral("weather-web/weather-web.wwp");
 const QString kSystemWalls = QStringLiteral("/usr/share/wallpapers/deepin");
+const QString kSolidWalls = QStringLiteral("/usr/share/wallpapers/deepin-solidwallpapers");
 const QString kDefaultBackdrop = QStringLiteral("/usr/share/backgrounds/default_background.jpg");   // treeland 的默认壁纸，同 host.js
 const int kMaxSide = 4096;   // 存进系统目录的图片最长边（壁纸按屏幕物理分辨率裁剪，4K 屏也够）
 }
@@ -150,15 +151,27 @@ void Backend::save(const QVariantMap &cfgIn, const QString &image)
     }
 }
 
-QStringList Backend::systemWallpapers() const
+namespace {
+QStringList listWallpapers(const QString &dirPath)
 {
     QStringList out;
-    const QDir d(kSystemWalls);
+    const QDir d(dirPath);
     const auto list = d.entryInfoList({ QStringLiteral("*.jpg"), QStringLiteral("*.jpeg"), QStringLiteral("*.png"), QStringLiteral("*.webp") },
                                       QDir::Files | QDir::Readable, QDir::Name | QDir::IgnoreCase);
     for (const auto &fi : list)
         out << fi.absoluteFilePath();
     return out;
+}
+}
+
+QStringList Backend::systemWallpapers() const
+{
+    return listWallpapers(kSystemWalls);
+}
+
+QStringList Backend::solidWallpapers() const
+{
+    return listWallpapers(kSolidWalls);
 }
 
 QVariantMap Backend::wallpaperState()
