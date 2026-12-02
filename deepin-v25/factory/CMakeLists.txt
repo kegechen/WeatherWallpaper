@@ -47,6 +47,7 @@ qt_add_executable(${BIN_NAME}
 qt6_generate_wayland_protocol_client_sources(${BIN_NAME}
     FILES
         ${TREELAND_PROTOCOLS_DATA_DIR}/treeland-wallpaper-shell-unstable-v1.xml
+        ${TREELAND_PROTOCOLS_DATA_DIR}/treeland-foreign-toplevel-manager-unstable-v2.xml
 )
 
 qt_add_qml_module(${BIN_NAME}
@@ -68,6 +69,8 @@ qt_add_qml_module(${BIN_NAME}
     wallpaperwindow.cpp
     treelandwallpapernotifierclient.h
     treelandwallpapernotifierclient.cpp
+    occlusionwatcher.h
+    occlusionwatcher.cpp
     wwpcontroller.h
     wwpcontroller.cpp
     QML_FILES

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "occlusionwatcher.h"
 #include "qwayland-treeland-wallpaper-shell-unstable-v1.h"
 
 #include <QObject>
@@ -36,5 +37,6 @@ private Q_SLOTS:
     void onSlowDownChanged(uint32_t duration);
 
 private:
+    OcclusionWatcher m_occlusion;
     QList<QQuickView *> m_windows;
 };

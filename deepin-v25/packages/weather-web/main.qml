@@ -15,7 +15,8 @@ WebEngineView {
     settings.localContentCanAccessFileUrls: true     // 读 /etc/wwp/weather.json、底层壁纸
 
     function syncPause() {
-        runJavaScript("window.__wwp && window.__wwp.pause(" + !wallpaper.running + ")")
+        var p = !wallpaper.running || (!locked && wallpaper.occluded)
+        runJavaScript("window.__wwp && window.__wwp.pause(" + p + ")")
     }
 
     // 这一页是不是正显示在锁屏上：锁屏界面会把壁纸放大 1.2 倍、裁掉四周，host.js 据此把卡片层反向缩小抵消掉，极简模式锁屏时也不开播。
@@ -33,6 +34,7 @@ WebEngineView {
             return
         locked = v
         syncLock()
+        syncPause()
     }
     Timer {
         id: lockTimer
@@ -64,6 +66,7 @@ WebEngineView {
     Connections {
         target: wallpaper
         function onRunningChanged() { web.syncPause() }
+        function onOccludedChanged() { web.syncPause() }
         function onLastEventChanged() {
             if (wallpaper.lastEvent === "play") {
                 lockTimer.restart()

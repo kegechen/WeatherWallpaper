@@ -82,6 +82,7 @@ TreelandWallpaperNotifierClientV1::~TreelandWallpaperNotifierClientV1()
 void TreelandWallpaperNotifierClientV1::instantiate()
 {
     initialize();
+    m_occlusion.instantiate();
 }
 
 void TreelandWallpaperNotifierClientV1::treeland_wallpaper_notifier_v1_add(uint32_t source_type, const QString &file_source)
@@ -107,6 +108,8 @@ void TreelandWallpaperNotifierClientV1::treeland_wallpaper_notifier_v1_add(uint3
     }
     if (wwp) {
         auto *controller = new WwpController(file_source, wallpaperWindow);
+        controller->setOccluded(m_occlusion.occluded());
+        connect(&m_occlusion, &OcclusionWatcher::occludedChanged, controller, &WwpController::setOccluded);
         wallpaperWindow->setProperty(WWPCONTROLLER, QVariant::fromValue<QObject *>(controller));
         wallpaperWindow->rootContext()->setContextProperty(QStringLiteral("wallpaper"), controller);
         connect(controller,

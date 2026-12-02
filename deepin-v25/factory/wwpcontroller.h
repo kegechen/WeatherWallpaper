@@ -28,6 +28,7 @@ class WwpController : public QObject
     Q_PROPERTY(bool followPause READ followPause CONSTANT)
     Q_PROPERTY(bool debug READ debug CONSTANT)
     Q_PROPERTY(bool running READ running NOTIFY runningChanged)
+    Q_PROPERTY(bool occluded READ occluded NOTIFY occludedChanged)
     Q_PROPERTY(qreal rate READ rate NOTIFY rateChanged)
     Q_PROPERTY(qreal time READ time NOTIFY timeChanged)
     Q_PROPERTY(QString lastEvent READ lastEvent NOTIFY lastEventChanged)
@@ -58,6 +59,7 @@ public:
     bool followPause() const { return m_followPause; }
     bool debug() const { return m_debug; }
     bool running() const { return m_running; }
+    bool occluded() const { return m_occluded; }
     qreal rate() const { return m_rate; }
     qreal time() const { return m_time; }
     QString lastEvent() const { return m_lastEvent; }
@@ -65,6 +67,7 @@ public:
     // treeland 事件（经 WallpaperWindow 转发）
     void setPlay(bool play);
     void slowDown(uint32_t durationMs);
+    void setOccluded(bool occluded);
 
     // 离线截图用：时钟固定在 seconds，不再推进
     void freezeAt(qreal seconds);
@@ -78,6 +81,7 @@ public:
 Q_SIGNALS:
     void loaded();
     void runningChanged();
+    void occludedChanged();
     void rateChanged();
     void timeChanged();
     void lastEventChanged();
@@ -98,6 +102,7 @@ private:
     bool m_debug = false;
 
     bool m_running = true;
+    bool m_occluded = false;
     bool m_frozen = false;
     bool m_loaded = false;
     qreal m_rate = 1.0;

@@ -185,6 +185,14 @@ void WwpController::slowDown(uint32_t durationMs)
     m_slowClock.restart();
 }
 
+void WwpController::setOccluded(bool occluded)
+{
+    if (m_occluded == occluded)
+        return;
+    m_occluded = occluded;
+    Q_EMIT occludedChanged();
+}
+
 void WwpController::freezeAt(qreal seconds)
 {
     m_frozen = true;
